@@ -171,6 +171,7 @@ end
 end
 
 function symgrad_local((I, (x, y, z)), A::AbstractArray{T}, (r1, r2, r3)) where {T}
+    S = promote_type(T, typeof(r1)) # r is Float64 with dedimensionalize
     i, j, k = Tuple(I)
     A1, A2, A3 = A[1, I], A[2, I], A[3, I]
     @inbounds begin
@@ -179,9 +180,9 @@ function symgrad_local((I, (x, y, z)), A::AbstractArray{T}, (r1, r2, r3)) where 
             wxy = (A[2, i+1, j, k] - A2) * r1 / 2
             wxz = (A[3, i+1, j, k] - A3) * r1 / 2
         else
-            wxx = zero(T)
-            wxy = zero(T)
-            wxz = zero(T)
+            wxx = zero(S)
+            wxy = zero(S)
+            wxz = zero(S)
         end
 
         if (j < y)
@@ -189,8 +190,8 @@ function symgrad_local((I, (x, y, z)), A::AbstractArray{T}, (r1, r2, r3)) where 
             wyy = (A[2, i, j+1, k] - A2) * r2
             wyz = (A[3, i, j+1, k] - A3) * r2 / 2
         else
-            wyy = zero(T)
-            wyz = zero(T)
+            wyy = zero(S)
+            wyz = zero(S)
         end
 
         if (k < z)
@@ -198,7 +199,7 @@ function symgrad_local((I, (x, y, z)), A::AbstractArray{T}, (r1, r2, r3)) where 
             wyz += (A[2, i, j, k+1] - A2) * r3 / 2
             wzz = (A[3, i, j, k+1] - A3) * r3
         else
-            wzz = zero(T)
+            wzz = zero(S)
         end
     end
     return wxx, wxy, wxz, wyy, wyz, wzz

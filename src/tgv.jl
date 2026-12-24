@@ -181,7 +181,7 @@ function set_parameters(alpha, res, B0_dir, cu; kernel=nothing)
 end
 
 function adjust_types(type, laplace_phi_0, res, alpha, fieldstrength, mask)
-    type.(laplace_phi_0), collect(type.(abs.(res))), collect(type.(alpha)), type(fieldstrength), mask .!= 0
+    type.(laplace_phi_0), collect(type.(abs.(res))), collect(type.(alpha)), type(fieldstrength), Array{Bool}(mask .!= 0) # kernels cannot take a BitArray
 end
 
 function reduce_to_mask_box(laplace_phi0, mask)

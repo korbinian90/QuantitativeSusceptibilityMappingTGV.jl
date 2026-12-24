@@ -85,11 +85,12 @@ end
 end
 
 # Update w_dest <- w + tau*(mask*p + div(mask0*q)). 
-@kernel function update_w_kernel!(w_dest, w, p, q, mask, mask0, tau, (r1, r2, r3))
+@kernel function update_w_kernel!(w_dest, w, p, q, mask, mask0, tau, resinv)
     I = @index(Global, Cartesian)
     R = @ndrange
 
     @inbounds begin
+        r1, r2, r3 = resinv[1], resinv[2], resinv[3]
         w_dest[1, I] = w[1, I]
         w_dest[2, I] = w[2, I]
         w_dest[3, I] = w[3, I]

@@ -202,13 +202,13 @@ function select_device(library)
         return library.CUDABackend(), library.cu
     elseif Symbol(library) == :AMDGPU
         println("Using the GPU via AMDGPU")
-        return library.ROCKernels.ROCBackend(), library.ROCArray
+        return library.ROCBackend(), library.ROCArray
     elseif Symbol(library) == :oneAPI
         println("Using the GPU via oneAPI")
-        return library.oneAPIKernels.oneAPIBackend(), library.oneArray
+        return library.oneAPIBackend(), library.oneArray
     elseif Symbol(library) == :Metal
         println("Using the GPU via Metal")
-        return library.MetalKernels.MetalBackend(), library.MtlArray
+        return library.MetalBackend(), library.MtlArray
     else
         println("Using $(Threads.nthreads()) CPU threads")
         return CPU(), identity

@@ -1,3 +1,7 @@
 [deps]
 Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
 QuantitativeSusceptibilityMappingTGV = "bd393529-335a-4aed-902f-5de61cc7ff49"
+
+[compat]
+Documenter = "1.20.0"
+QuantitativeSusceptibilityMappingTGV = "0.5.4"

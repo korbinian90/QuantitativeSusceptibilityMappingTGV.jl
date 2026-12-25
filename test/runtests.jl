@@ -15,6 +15,8 @@ using TestItemRunner
     chi = qsm_tgv(phase, mask, res; TE, iterations)
 
     @test size(chi) == sz
+    @test size(qsm_tgv(phase, mask, res; TE, iterations, erosions=0)) == sz
+    @test size(qsm_tgv(phase, mask, res; TE, iterations, dedimensionalize=true)) == sz
 end
 
 @testitem "CUDA" begin

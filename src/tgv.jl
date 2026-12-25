@@ -199,7 +199,7 @@ end
 function select_device(library)
     if Symbol(library) == :CUDA
         println("Using the GPU via CUDA")
-        return library.CUDAKernels.CUDABackend(), library.cu
+        return library.CUDABackend(), library.cu
     elseif Symbol(library) == :AMDGPU
         println("Using the GPU via AMDGPU")
         return library.ROCKernels.ROCBackend(), library.ROCArray

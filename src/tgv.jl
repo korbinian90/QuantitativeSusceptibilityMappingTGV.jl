@@ -154,6 +154,8 @@ function get_dipole_kernel(kernel::AbstractArray, res, B0_dir)
     return kernel
 end
 
+get_dipole_kernel(kernel, res, B0_dir) = error("kernel must be :original or a 3x3x3 array, got $kernel")
+
 function get_norm_sqr(kernel::Symbol, dipole_kernel, res)
     grad_norm_sqr = 4 * sum(res .^ -2)
     return 2 * grad_norm_sqr^2 + 1
@@ -255,7 +257,7 @@ end
 
 # In a program compiled with juliac --trim, stdout and stderr cannot be called through
 # (their declared type is abstract) and logging is turned off, which shows it is one.
-static_binary() = Base.CoreLogging.current_logger_for_env(Base.CoreLogging.Error, :tgv, @__MODULE__) === nothing
+static_binary() = Base.CoreLogging.current_logger_for_env(Base.CoreLogging.AboveMaxLevel, :tgv, @__MODULE__) === nothing
 print_stdout(s::String) = static_binary() ? print(Core.stdout, s) : print(s)
 print_stderr(s::String) = static_binary() ? print(Core.stderr, s) : print(stderr, s)
 

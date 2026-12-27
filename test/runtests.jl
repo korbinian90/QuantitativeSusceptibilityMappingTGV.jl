@@ -58,6 +58,7 @@ end
     @test_throws ErrorException stencil(; res=(3,2,0))
     @test_throws ErrorException stencil(; direction=(0,0,0))
     @test_throws ErrorException stencil(; gridsize=(64,64,0))
+    @test_throws ErrorException stencil(; gridsize=(4,4,4))
 end
 
 @testitem "Stencil" begin
@@ -111,6 +112,8 @@ end
     @test_throws ErrorException qsm_tgv(phase, mask, [1, 1, 1]; kw..., gpu=:CUDA)
     @test_throws ErrorException qsm_tgv(phase, mask, [1, 1, 1]; kw..., kernel=:unknown)
     @test_throws ErrorException qsm_tgv(phase, mask, [1, 1, 1]; kw..., kernel=zeros(3, 3))
+    @test_throws ErrorException qsm_tgv(phase, mask, [1, 1, 1]; kw..., kernel="original")
+    @test_throws MethodError get_laplace_phase_del(randn(8, 8, 8, 2), [1, 1, 1])
 end
 
 @testitem "KernelAbstractions path" begin

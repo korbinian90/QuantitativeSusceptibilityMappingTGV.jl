@@ -61,7 +61,8 @@ function get_laplace_phase_del(phase, res)
 end
 
 # The border voxels are replicated outside the volume
-function laplacian_filter(A, res)
+function laplacian_filter(A::AbstractArray{<:Any,3}, res)
+    Base.require_one_based_indexing(A)
     f1, f2, f3 = 1 ./ res .^ 2
     f0 = -2 * (f1 + f2 + f3)
     sz = size(A)

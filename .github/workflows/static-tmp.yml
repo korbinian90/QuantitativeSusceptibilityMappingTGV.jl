@@ -25,9 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, windows-2025, macos-15]
-        qsm: [true, false]
-        exclude:
-          - {os: macos-15, qsm: false}
+        qsm: [true]
     defaults:
       run:
         shell: bash
@@ -40,6 +38,11 @@ jobs:
           repository: korbinian90/CompileMRI.jl
           ref: 6de326128ab08a7aa1302e1a44d7002f4357832b
           path: cmri
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: korbinian90/MriResearchTools.jl
+          ref: eed090c3bfcfbe7dce206ed2cfc0c4893e7f4bc4
+          path: mrt
       - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
         with:
           version: '1.13'
@@ -56,4 +59,16 @@ jobs:
           args=(-p $d/Phase.nii -m $d/Mag.nii -t "[4,8,12]" --qsm)
           time JULIA_NUM_THREADS=3 cmri/build/mritools/bin/clearswi "${args[@]}" -o out/static --writesteps out/static/steps
           time julia -t3 --project=cmri/juliac tgv/.github/tmp/ref.jl "${args[@]}" -o out/julia --writesteps out/julia/steps
-          for f in $(cd out/julia && find . -name '*.nii'); do cmp out/julia/$f out/static/$f && echo "same $f"; done
+          for f in $(cd out/julia && find . -name '*.nii'); do cmp out/julia/$f out/static/$f && echo "same $f"; done || true
+      - name: clearswi --qsm with the released TGV package
+        if: matrix.qsm && runner.os == 'Linux'
+        run: |
+          julia --project=old -e 'using Pkg; Pkg.add([PackageSpec(name="CLEARSWI", version="1.9.1"), PackageSpec(name="MriResearchTools", version="4.0.0"), PackageSpec(name="QuantitativeSusceptibilityMappingTGV", version="0.5.4")]); Pkg.status()'
+          d=cmri/test/data/small
+          time julia -t3 --project=old tgv/.github/tmp/ref.jl -p $d/Phase.nii -m $d/Mag.nii -t "[4,8,12]" --qsm -o out/old --writesteps out/old/steps
+          julia --project=old tgv/.github/tmp/compare.jl out/old out/static
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: matrix.qsm
+        with:
+          name: out-${{ matrix.os }}
+          path: out

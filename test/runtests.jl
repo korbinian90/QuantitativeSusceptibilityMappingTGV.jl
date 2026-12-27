@@ -59,6 +59,8 @@ end
     @test_throws ErrorException stencil(; direction=(0,0,0))
     @test_throws ErrorException stencil(; gridsize=(64,64,0))
     @test_throws ErrorException stencil(; gridsize=(4,4,4))
+    @test_throws ErrorException stencil(; gridsize=(3,3,9))
+    @test_throws ErrorException stencil(; st=7, gridsize=(5,5,7))
 end
 
 @testitem "Stencil" begin

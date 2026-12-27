@@ -74,8 +74,11 @@ function least_squares!(A, b)
     n = length(A)
     R = zeros(n, n)
     x = zeros(n)
+    norms = [sqrt(dot(a, a)) for a in A]
     for i in 1:n
         R[i, i] = sqrt(dot(A[i], A[i]))
+        # a small grid is symmetric, which makes columns linearly dependent
+        R[i, i] > 1e-10 * norms[i] || error("The gridsize of the stencil computation is too small for the singularity_cutout")
         A[i] ./= R[i, i]
         for j in i+1:n
             R[i, j] = dot(A[i], A[j])

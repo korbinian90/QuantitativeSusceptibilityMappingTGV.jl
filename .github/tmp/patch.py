@@ -2,11 +2,11 @@
 import re, sys
 root = sys.argv[1]
 def edit(path, *subs):
-    s = open(f"{root}/{path}", encoding="utf-8", newline="").read()
+    s = open(f"{root}/{path}", encoding="utf-8").read()
     for a, b in subs:
         s, n = re.subn(a, lambda m: b, s, flags=re.S)
         assert n == 1, (path, a, n)
-    open(f"{root}/{path}", "w", encoding="utf-8", newline="").write(s)
+    open(f"{root}/{path}", "w", encoding="utf-8", newline="\n").write(s)
 edit("juliac/mritools.jl",
      (r"using MriResearchTools, ROMEO, CLEARSWI\r?\n", "using MriResearchTools, ROMEO, CLEARSWI, QuantitativeSusceptibilityMappingTGV\n"),
      (r"# TGV QSM does not compile.*?(?=# App/Project.toml is the single)", ""),

@@ -46,7 +46,7 @@ jobs:
       - if: matrix.qsm
         run: python3 tgv/.github/tmp/patch.py cmri || python tgv/.github/tmp/patch.py cmri
       - name: Build
-        run: cd cmri && julia juliac/build.jl build/mritools > ../build.log 2>&1 || { grep -c "Verifier error" ../build.log; head -c 60000 ../build.log; exit 1; }
+        run: cd cmri && julia juliac/build.jl build/mritools > ../build.log 2>&1 || { head -c 40000 ../build.log; echo; echo ======; tail -c 20000 ../build.log; exit 1; }
       - name: Size
         run: tail -2 build.log; du -sk cmri/build/mritools; ls -la cmri/build/mritools/bin | grep mritools
       - name: clearswi --qsm, static and normal Julia

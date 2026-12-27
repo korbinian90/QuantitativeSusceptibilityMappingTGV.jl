@@ -27,6 +27,8 @@ function stencil(; st=27, res=(1.0, 1.0, 1.0), singularity_cutout=4, direction=(
         st == 27 || n == 1 || (st == 19 && n == 2)
     end
 
+    count(d_mask) >= length(neighbours) || error("The gridsize of the stencil computation is too small for the singularity_cutout")
+
     midInd = CartesianIndex(middle)
 
     # https://www.fftw.org/fftw3_doc/1d-Real_002dodd-DFTs-_0028DSTs_0029.html

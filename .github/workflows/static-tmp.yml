@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: korbinian90/CompileMRI.jl
-          ref: 6de3261
+          ref: 6de326128ab08a7aa1302e1a44d7002f4357832b
           path: cmri
       - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
         with:

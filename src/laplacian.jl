@@ -52,26 +52,29 @@ function get_laplace_phase_del(phase, res)
     real = cos.(phase)
     imag = sin.(phase)
 
-    k = laplacian_kernel(res)
-    del_real = imfilter(real, k)
-    del_imag = imfilter(imag, k)
+    del_real = laplacian_filter(real, res)
+    del_imag = laplacian_filter(imag, res)
 
     laplacian_phase = del_imag .* real - del_real .* imag
 
     return laplacian_phase
 end
 
-function laplacian_kernel(res)
-    f = 1 ./ res .^ 2
-    f_sum = -2 * sum(f)
-    k = [0 0 0; 0 f[3] 0; 0 0 0;;;
-        0 f[1] 0; f[2] f_sum f[2]; 0 f[1] 0;;;
-        0 0 0; 0 f[3] 0; 0 0 0]
-    return centered(k)
+# The border voxels are replicated outside the volume
+function laplacian_filter(A, res)
+    f1, f2, f3 = 1 ./ res .^ 2
+    f0 = -2 * (f1 + f2 + f3)
+    sz = size(A)
+    out = zeros(promote_type(eltype(A), typeof(f0)), sz)
+    each_voxel!(update_laplacian!, CPUThreads(), sz, out, A, (f0, f1, f2, f3))
+    return out
+end
+
+@inline function update_laplacian!(I, R, out, A, (f0, f1, f2, f3))
+    A0, A1m, A1p, A2m, A2p, A3m, A3p = stencil((I, R), A, nothing)
+    @inbounds out[I] = A3m * f3 + A2m * f2 + A1m * f1 + A0 * f0 + A1p * f1 + A2p * f2 + A3p * f3
 end
 
 function get_laplace_phase_romeo(phase, res)
-    unwrapped = unwrap(phase)
-    laplacian = imfilter(unwrapped, laplacian_kernel(res))
-    return laplacian
+    return laplacian_filter(unwrap(phase), res)
 end

@@ -7,9 +7,9 @@ Example:
     chi = qsm_tgv(randn(20,20,20), trues(20,20,20), [1,1,2]; TE=0.025, fieldstrength=3)
 
 """
-function qsm_tgv(phase, mask, res; TE, B0_dir=[0, 0, 1], fieldstrength=3, regularization=2, alpha=get_default_alpha(regularization), step_size=3, iterations=get_default_iterations(res, step_size), erosions=3, dedimensionalize=false, correct_laplacian=true, laplacian=get_laplace_phase_del, type=Float32, gpu=nothing, nblocks=32, kernel=nothing)
-    device, cu = select_device(gpu)
-    phase, res, alpha, fieldstrength, mask = adjust_types(type, phase, res, alpha, fieldstrength, mask)
+function qsm_tgv(phase, mask, res; TE, B0_dir=[0, 0, 1], fieldstrength=3, regularization=2, alpha=get_default_alpha(regularization), step_size=3, iterations=get_default_iterations(res, step_size), erosions=3, dedimensionalize=false, correct_laplacian=true, laplacian=get_laplace_phase_del, type::Type{T}=Float32, gpu=nothing, nblocks=32, kernel=nothing) where {T}
+    device, cu = select_device(gpu, nblocks)
+    phase, res, alpha, fieldstrength, mask = adjust_types(T, phase, res, alpha, fieldstrength, mask)
 
     for _ in 1:erosions
         mask = erode_mask(mask)
@@ -20,10 +20,25 @@ function qsm_tgv(phase, mask, res; TE, B0_dir=[0, 0, 1], fieldstrength=3, regula
     mask0 = erode_mask(mask) # one additional erosion in mask0
     laplace_phi0 = laplacian(phase, res)
 
-    if dedimensionalize
-        res, alpha, laplace_phi0 = de_dimensionalize(res, alpha, laplace_phi0)
+    # two calls, as de_dimensionalize changes the types of res and alpha
+    chi = if dedimensionalize
+        res_d, alpha_d = de_dimensionalize!(laplace_phi0, res, alpha)
+        solve_tgv(T, laplace_phi0, mask, mask0, res_d, alpha_d, device, cu; B0_dir, step_size, iterations, correct_laplacian, kernel)
+    else
+        solve_tgv(T, laplace_phi0, mask, mask0, res, alpha, device, cu; B0_dir, step_size, iterations, correct_laplacian, kernel)
     end
 
+    # Assign result to full size output array
+    function full_size(chi)
+        res_chi = zeros(T, original_size)
+        view(res_chi, box_indices...) .= scale(chi, TE, fieldstrength)
+        return res_chi
+    end
+    return iterations isa AbstractArray ? map(full_size, chi) : full_size(chi)
+end
+
+# Returns chi inside the mask box, or one chi for each entry if iterations is an array
+function solve_tgv(::Type{T}, laplace_phi0, mask, mask0, res, alpha, device, cu; B0_dir, step_size, iterations, correct_laplacian, kernel) where {T}
     if correct_laplacian
         laplace_phi0 .-= mean(laplace_phi0[mask0]) # mean correction to avoid background artefact
     end
@@ -32,25 +47,20 @@ function qsm_tgv(phase, mask, res; TE, B0_dir=[0, 0, 1], fieldstrength=3, regula
 
     laplace_phi0, mask, mask0 = cu(laplace_phi0), cu(mask), cu(mask0) # send to device
 
-    chi, chi_, w, w_, phi, phi_, eta, p, q = initialize_device_variables(type, size(laplace_phi0), cu)
+    sz = size(laplace_phi0)
+    chi, chi_, w, w_, phi, phi_, eta, p, q = initialize_device_variables(T, sz, cu)
 
-    ndrange = size(laplace_phi0)
+    max_iterations = iterations isa AbstractArray ? iterations[end] : iterations
+    ret = Array{T,3}[]
 
-    if iterations isa AbstractArray
-        max_iterations = iterations[end]
-        ret = []
-    else
-        max_iterations = iterations
-        ret = nothing
-    end
-
-    @showprogress dt=1 desc="Running $max_iterations TGV iterations..." for k in 1:max_iterations
+    progress = Progress(max_iterations)
+    for k in 1:max_iterations
         #############
         # dual update
-        KernelAbstractions.synchronize(device)
-        update_eta_kernel!(device, nblocks)(eta, phi_, chi_, laplace_phi0, mask0, sigma, laplace_kernel, dipole_kernel; ndrange)
-        update_p_kernel!(device, nblocks)(p, chi_, w_, mask, mask0, sigma * step_size, alphainv[2], resinv; ndrange)
-        update_q_kernel!(device, nblocks)(q, w_, mask0, sigma * step_size, alphainv[1], resinv; ndrange)
+        synchronize(device)
+        each_voxel!(update_eta!, device, sz, eta, phi_, chi_, laplace_phi0, mask0, sigma, laplace_kernel, dipole_kernel)
+        each_voxel!(update_p!, device, sz, p, chi_, w_, mask, mask0, sigma * step_size, alphainv[2], resinv)
+        each_voxel!(update_q!, device, sz, q, w_, mask0, sigma * step_size, alphainv[1], resinv)
 
         #######################
         # swap primal variables
@@ -60,47 +70,39 @@ function qsm_tgv(phase, mask, res; TE, B0_dir=[0, 0, 1], fieldstrength=3, regula
 
         ###############
         # primal update
-        KernelAbstractions.synchronize(device)
-        update_phi_kernel!(device, nblocks)(phi, phi_, eta, mask, mask0, tau, laplace_kernel; ndrange)
-        update_chi_kernel!(device, nblocks)(chi, chi_, eta, p, mask0, tau * step_size, resinv, dipole_kernel; ndrange)
-        update_w_kernel!(device, nblocks)(w, w_, p, q, mask, mask0, tau * step_size, resinv; ndrange)
+        synchronize(device)
+        each_voxel!(update_phi!, device, sz, phi, phi_, eta, mask, mask0, tau, laplace_kernel)
+        each_voxel!(update_chi!, device, sz, chi, chi_, eta, p, mask0, tau * step_size, resinv, dipole_kernel)
+        each_voxel!(update_w!, device, sz, w, w_, p, q, mask, mask0, tau * step_size, resinv)
 
         #####################
         # extragradient update
-        KernelAbstractions.synchronize(device)
-        extragradient_update!(phi_, phi)
-        extragradient_update!(chi_, chi)
-        extragradient_update!(w_, w)
+        synchronize(device)
+        each_voxel!(update_extragradient!, device, sz, phi_, phi)
+        each_voxel!(update_extragradient!, device, sz, chi_, chi)
+        each_voxel!(update_extragradient!, device, size(w), w_, w)
 
         if iterations isa AbstractArray && k in iterations
-            res_chi = zeros(type, original_size)
-            view(res_chi, box_indices...) .= scale(Array(chi), TE, fieldstrength)
-            push!(ret, res_chi)
+            push!(ret, Array(chi))
         end
+        update!(progress, k)
     end
 
-    if iterations isa AbstractArray
-        return ret
-    end
-
-    # Assign result to full size output array
-    res_chi = zeros(type, original_size)
-    view(res_chi, box_indices...) .= scale(Array(chi), TE, fieldstrength)
-    return res_chi
+    return iterations isa AbstractArray ? ret : Array(chi)
 end
 
-function initialize_device_variables(type, sz, cu)
+function initialize_device_variables(::Type{T}, sz, cu) where {T}
     # initialize primal variables
-    chi = cu(zeros(type, sz))
-    chi_ = cu(zeros(type, sz))
-    w = cu(zeros(type, (3, sz...)))
-    w_ = cu(zeros(type, (3, sz...)))
-    phi = cu(zeros(type, sz))
-    phi_ = cu(zeros(type, sz))
+    chi = cu(zeros(T, sz))
+    chi_ = cu(zeros(T, sz))
+    w = cu(zeros(T, (3, sz...)))
+    w_ = cu(zeros(T, (3, sz...)))
+    phi = cu(zeros(T, sz))
+    phi_ = cu(zeros(T, sz))
     # initialize dual variables
-    eta = cu(zeros(type, sz))
-    p = cu(zeros(type, (3, sz...)))
-    q = cu(zeros(type, (6, sz...)))
+    eta = cu(zeros(T, sz))
+    p = cu(zeros(T, (3, sz...)))
+    q = cu(zeros(T, (6, sz...)))
 
     return chi, chi_, w, w_, phi, phi_, eta, p, q
 end
@@ -121,13 +123,13 @@ function get_default_alpha(regularization)
     return alpha
 end
 
-function de_dimensionalize(res, alpha, laplace_phi0)
+function de_dimensionalize!(laplace_phi0, res, alpha)
     res_corr = prod(res)^(-1 / 3)
     res = res .* res_corr
     alpha = (alpha[1] * res_corr^2, alpha[2] * res_corr)
     laplace_phi0 ./= res_corr^2
 
-    return res, alpha, laplace_phi0
+    return res, alpha
 end
 
 function dipole_kernel_orig(res)
@@ -142,30 +144,38 @@ function dipole_kernel_orig(res)
     return dipole_kernel
 end
 
+get_dipole_kernel(::Nothing, res, B0_dir) = stencil(; st=27, direction=B0_dir, res)
+function get_dipole_kernel(kernel::Symbol, res, B0_dir)
+    kernel === :original || error("kernel must be :original or a 3x3x3 array, got :$kernel")
+    return dipole_kernel_orig(res)
+end
+function get_dipole_kernel(kernel::AbstractArray, res, B0_dir)
+    size(kernel) == (3, 3, 3) || error("kernel must be a 3x3x3 array")
+    return kernel
+end
+
+get_dipole_kernel(kernel, res, B0_dir) = error("kernel must be :original or a 3x3x3 array, got $kernel")
+
+function get_norm_sqr(kernel::Symbol, dipole_kernel, res)
+    grad_norm_sqr = 4 * sum(res .^ -2)
+    return 2 * grad_norm_sqr^2 + 1
+end
+function get_norm_sqr(kernel, dipole_kernel, res)
+    grad_norm_sqr = 4 * sum(res .^ -2)
+    wave_norm = sum(abs.(dipole_kernel))
+    return max_singular_value_sqr(promote(grad_norm_sqr, wave_norm)...)
+end
+
+# Largest singular value squared of [0 sqrt(g) 1; 0 0 sqrt(g); g w 0]. The 3x3
+# eigenvalues of StaticArrays have a closed form, while svd needs LAPACK.
+function max_singular_value_sqr(g::T, w::T) where {T}
+    M = SMatrix{3,3,Float64}(0, 0, g, sqrt(g), 0, w, 1, sqrt(g), 0)
+    return T(maximum(eigvals(Symmetric(M' * M))))
+end
+
 function set_parameters(alpha, res, B0_dir, cu; kernel=nothing)
-    if kernel isa AbstractArray
-        dipole_kernel = kernel
-
-        grad_norm_sqr = 4 * sum(res .^ -2)
-        grad_norm = sqrt(grad_norm_sqr)
-        wave_norm = sum(abs.(dipole_kernel))
-        norm_matrix = [0 grad_norm 1; 0 0 grad_norm; grad_norm_sqr wave_norm 0]
-        F = svd(norm_matrix)
-        norm_sqr = first(F.S)^2    
-    elseif kernel == :original
-        dipole_kernel = dipole_kernel_orig(res)
-        grad_norm_sqr = 4 * sum(res .^ -2)
-        norm_sqr = 2 * grad_norm_sqr^2 + 1
-    else # default
-        dipole_kernel = stencil(; st=27, direction=B0_dir, res=res)
-
-        grad_norm_sqr = 4 * sum(res .^ -2)
-        grad_norm = sqrt(grad_norm_sqr)
-        wave_norm = sum(abs.(dipole_kernel))
-        norm_matrix = [0 grad_norm 1; 0 0 grad_norm; grad_norm_sqr wave_norm 0]
-        F = svd(norm_matrix)
-        norm_sqr = first(F.S)^2
-    end
+    dipole_kernel = get_dipole_kernel(kernel, res, B0_dir)
+    norm_sqr = get_norm_sqr(kernel, dipole_kernel, res)
 
     alphainv = 1 ./ alpha
 
@@ -180,8 +190,8 @@ function set_parameters(alpha, res, B0_dir, cu; kernel=nothing)
     return alphainv, tau, sigma, resinv, laplace_kernel, dipole_kernel
 end
 
-function adjust_types(type, laplace_phi_0, res, alpha, fieldstrength, mask)
-    type.(laplace_phi_0), collect(type.(abs.(res))), collect(type.(alpha)), type(fieldstrength), Array{Bool}(mask .!= 0) # kernels cannot take a BitArray
+function adjust_types(::Type{T}, laplace_phi_0, res, alpha, fieldstrength, mask) where {T}
+    T.(laplace_phi_0), collect(T.(abs.(res))), collect(T.(alpha)), T(fieldstrength), Array{Bool}(mask .!= 0) # kernels cannot take a BitArray
 end
 
 function reduce_to_mask_box(laplace_phi0, mask)
@@ -190,28 +200,34 @@ function reduce_to_mask_box(laplace_phi0, mask)
     end
     original_size = size(laplace_phi0)
     box_indices = mask_box_indices(mask)
-    laplace_phi0 = view(laplace_phi0, box_indices...)
-    mask = view(mask, box_indices...)
+    laplace_phi0 = laplace_phi0[box_indices...]
+    mask = mask[box_indices...]
 
     return laplace_phi0, mask, box_indices, original_size
 end
 
-function select_device(library)
-    if Symbol(library) == :CUDA
-        println("Using the GPU via CUDA")
-        return library.CUDABackend(), library.cu
-    elseif Symbol(library) == :AMDGPU
-        println("Using the GPU via AMDGPU")
-        return library.ROCBackend(), library.ROCArray
-    elseif Symbol(library) == :oneAPI
-        println("Using the GPU via oneAPI")
-        return library.oneAPIBackend(), library.oneArray
-    elseif Symbol(library) == :Metal
-        println("Using the GPU via Metal")
-        return library.MetalBackend(), library.MtlArray
-    else
-        println("Using $(Threads.nthreads()) CPU threads")
-        return CPU(), identity
+struct CPUThreads end
+
+# Returns the device and the function that sends an array to it. The method for
+# the GPU packages is in the KernelAbstractions extension.
+function select_device(::Nothing, nblocks)
+    print_stdout("Using $(Threads.nthreads()) CPU threads\n")
+    return CPUThreads(), identity
+end
+function select_device(gpu::Bool, nblocks)
+    gpu && error("gpu=true does not name a GPU package, use e.g. gpu=CUDA")
+    return select_device(nothing, nblocks)
+end
+select_device(gpu, nblocks) = error("gpu must be one of the modules CUDA, AMDGPU, oneAPI or Metal, which load KernelAbstractions, got $gpu")
+
+synchronize(::CPUThreads) = nothing
+
+# Calls update!(I, sz, args...) for every index I of an array of size sz
+function each_voxel!(update!::F, ::CPUThreads, sz, args::Vararg{Any,N}) where {F,N}
+    Threads.@threads for J in CartesianIndices(Base.tail(sz))
+        for i in 1:sz[1]
+            update!(CartesianIndex(i, J), sz, args...)
+        end
     end
 end
 
@@ -234,12 +250,30 @@ end
 
 # get indices for the smallest box that contains the mask
 function mask_box_indices(mask)
-    function get_range(mask, dim)
-        dims = [(2, 3), (1, 3), (1, 2)][dim]
-        mask_projection = dropdims(reduce(max, mask; dims); dims)
-        first = max(findfirst(mask_projection) - 1, 1)
-        last = min(findlast(mask_projection) + 1, size(mask, dim))
-        return first:last
-    end
-    return [get_range(mask, dim) for dim in 1:3]
+    inside = (I for I in CartesianIndices(mask) if mask[I])
+    first, last = reduce(min, inside), reduce(max, inside) # per dimension
+    return ntuple(d -> max(first[d] - 1, 1):min(last[d] + 1, size(mask, d)), 3)
+end
+
+# In a program compiled with juliac --trim, stdout and stderr cannot be called through
+# (their declared type is abstract) and logging is turned off, which shows it is one.
+static_binary() = Base.CoreLogging.current_logger_for_env(Base.CoreLogging.AboveMaxLevel, :tgv, @__MODULE__) === nothing
+print_stdout(s::String) = static_binary() ? print(Core.stdout, s) : print(s)
+print_stderr(s::String) = static_binary() ? print(Core.stderr, s) : print(stderr, s)
+
+# Progress line, rewritten at most once per second
+mutable struct Progress
+    const n::Int
+    const start::Float64
+    last::Float64
+end
+Progress(n) = (t = time(); Progress(n, t, t))
+
+function update!(p::Progress, k)
+    t = time()
+    shown = p.last > p.start
+    (t - p.last >= 1 || (k == p.n && shown)) || return
+    p.last = t
+    remaining = round(Int, (t - p.start) / k * (p.n - k))
+    print_stderr("\rTGV iteration $k of $(p.n), $remaining s left   " * (k == p.n ? "\n" : ""))
 end

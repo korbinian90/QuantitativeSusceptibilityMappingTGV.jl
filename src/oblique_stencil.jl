@@ -1,5 +1,3 @@
-using ImageFiltering, FFTW, LinearAlgebra
-
 function dipole(x, y, z, r_treshold, direction=(0, 0, 1))
     r = sqrt(x * x + y * y + z * z)
     if r < r_treshold
@@ -11,9 +9,10 @@ function dipole(x, y, z, r_treshold, direction=(0, 0, 1))
 end
 
 function stencil(; st=27, res=(1.0, 1.0, 1.0), singularity_cutout=4, direction=(0, 0, 1), gridsize=(64, 64, 64))
-    if any(res .== 0) || all(direction .== 0) || any(gridsize .== 0)
-        error("Please check the input parameters to the stencil computation. res $res, gridsize $gridsize and direction $direction must not be: any(res .== 0) || all(direction .== 0) || any(gridsize .== 0)")
-    end
+    # the messages leave out the values, as printing arrays does not compile with juliac --trim
+    any(res .== 0) && error("The voxel size res must not contain 0")
+    all(direction .== 0) && error("The B0 direction must not be the zero vector")
+    any(gridsize .== 0) && error("The gridsize of the stencil computation must not contain 0")
 
     middle = floor.(Int, gridsize ./ 2) .+ 1
 
@@ -22,60 +21,42 @@ function stencil(; st=27, res=(1.0, 1.0, 1.0), singularity_cutout=4, direction=(
     d = [dipole(x, y, z, singularity_cutout, direction) for x in coord[1], y in coord[2], z in coord[3]]
     d_mask = isfinite.(d)
 
-    # stencil mask
-    if st == 19
-        mask = centered(trues((3, 3, 3)))
-        mask[[-1, 1], [-1, 1], [-1, 1]] .= false
-    elseif st == 27
-        mask = centered(trues((3, 3, 3)))
-    else # 7-point stencil
-        mask = centered(falses((3, 3, 3)))
-        mask[0, 0, :] .= mask[0, :, 0] .= mask[:, 0, 0] .= true
+    # stencil neighbours, without their mirror images, which have the same weight
+    neighbours = filter(collect(CartesianIndices((-1:1, -1:1, -1:1)))[1:13]) do I
+        n = count(!iszero, Tuple(I))
+        st == 27 || n == 1 || (st == 19 && n == 2)
     end
-    mask[0, 0, 0] = false
+
+    count(d_mask) >= length(neighbours) || error("The gridsize of the stencil computation is too small for the singularity_cutout")
 
     midInd = CartesianIndex(middle)
 
     # https://www.fftw.org/fftw3_doc/1d-Real_002dodd-DFTs-_0028DSTs_0029.html
-    dst(x) = FFTW.r2r(x, FFTW.RODFT00)
-    idst(x) = FFTW.r2r(x, FFTW.RODFT00) ./ prod(2 .* (size(x) .+ 1))
+    dst = FFTW.plan_r2r(zeros(gridsize), FFTW.RODFT00, (1, 2, 3))
 
     coord2 = [2 * sinpi.(((0:N-1) .+ 1) / (2 * (N + 1))) for N in gridsize]
     coord2_grid = (coord2[1] .^ 2) .+ reshape(coord2[2] .^ 2, 1, :) .+ reshape(coord2[3] .^ 2, 1, 1, :)
-    vdeltas = []
-    for I in CartesianIndices(mask)
-        if !mask[I]
-            continue
-        end
+    # The solutions of the face neighbours add up to the discrete Laplacian's own, which is
+    # zero outside the cutout, so their weights are only defined up to a common offset.
+    # The last row sets their sum to zero, which gives the solution of minimum norm.
+    A = map(neighbours) do I
         delta = zeros(gridsize)
         delta[midInd+I] = 1
         delta[midInd-I] = 1
         delta[midInd] = -2
-        Fdelta = dst(delta)
+        Fdelta = dst * delta
         Fdelta ./= -coord2_grid
-        vdelta = idst(Fdelta)
-        push!(vdeltas, vdelta)
+        vdelta = dst * Fdelta
+        vdelta ./= prod(2 .* (gridsize .+ 1))
+        return push!(vdelta[d_mask], count(!iszero, Tuple(I)) == 1)
     end
 
-    A = vcat((transpose(v[d_mask]) for v in vdeltas)...)
-    F = svd(A)
-
-    singular_value_threshold = 1e-10
-    s_mask = F.S .>= singular_value_threshold
-    s_inv = zeros(size(F.S))
-    s_inv[s_mask] = 1 ./ F.S[s_mask]
-
-    y = F.Vt * d[d_mask]
-    x = F.U * (y .* s_inv)
+    x = least_squares!(A, push!(d[d_mask], 0))
 
     stencil = zeros(Float32, 3, 3, 3)
-
-    ind = 1
-    for i in eachindex(stencil)
-        if mask[i]
-            stencil[i] = 2x[ind]
-            ind += 1
-        end
+    for (I, xi) in zip(neighbours, x)
+        stencil[CartesianIndex(2, 2, 2)+I] = xi
+        stencil[CartesianIndex(2, 2, 2)-I] = xi
     end
     weights = [(i^2 / res[1]^2 + j^2 / res[2]^2 + k^2 / res[3]^2) / (i^2 + j^2 + k^2) for i in -1:1, j in -1:1, k in -1:1]
     stencil .*= weights
@@ -84,4 +65,36 @@ function stencil(; st=27, res=(1.0, 1.0, 1.0), singularity_cutout=4, direction=(
     stencil[2, 2, 2] = -sum(stencil)
 
     return stencil
+end
+
+# Minimizes |sum(x .* A) - b| for the columns A with the modified Gram-Schmidt
+# method. Overwrites A and b.
+function least_squares!(A, b)
+    dot(u, v) = mapreduce(*, +, u, v)
+    n = length(A)
+    R = zeros(n, n)
+    x = zeros(n)
+    norms = zeros(n)
+    for i in 1:n
+        norms[i] = sqrt(dot(A[i], A[i]))
+    end
+    for i in 1:n
+        R[i, i] = sqrt(dot(A[i], A[i]))
+        # a small grid is symmetric, which makes columns linearly dependent
+        R[i, i] > 1e-10 * norms[i] || error("The gridsize of the stencil computation is too small for the singularity_cutout")
+        A[i] ./= R[i, i]
+        for j in i+1:n
+            R[i, j] = dot(A[i], A[j])
+            A[j] .-= R[i, j] .* A[i]
+        end
+        x[i] = dot(A[i], b)
+        b .-= x[i] .* A[i]
+    end
+    for i in n:-1:1
+        for j in i+1:n
+            x[i] -= R[i, j] * x[j]
+        end
+        x[i] /= R[i, i]
+    end
+    return x
 end

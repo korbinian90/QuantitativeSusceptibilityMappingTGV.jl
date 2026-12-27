@@ -1,6 +1,6 @@
 module QuantitativeSusceptibilityMappingTGV
 
-using KernelAbstractions, PaddedViews, Rotations, OffsetArrays, StaticArrays, ProgressMeter, Statistics, ImageFiltering, ROMEO, LinearAlgebra, ImageFiltering, FFTW
+using OffsetArrays, StaticArrays, Statistics, ROMEO, LinearAlgebra, FFTW
 
 # Baked in at precompile time; include_dependency so a version bump invalidates
 # the cache. A compiled program has no Project.toml to read at run time.

@@ -1,0 +1,59 @@
+name: static-tmp
+# Temporary: package tests, and clearswi --qsm in the static mritools bundle
+on:
+  push:
+    branches: ['claude/static-compile-cpu-20261227']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['min', '1']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
+        with:
+          version: ${{ matrix.version }}
+      - uses: julia-actions/julia-buildpkg@e3eb439fad4f9aba7da2667e7510e4a46ebc46e1 # v1
+      - uses: julia-actions/julia-runtest@e89ac6c957d7c4d7e0cb3162f12d8290a008f9d1 # v1
+  bundle:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2025, macos-15]
+        qsm: [true, false]
+        exclude:
+          - {os: macos-15, qsm: false}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tgv
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: korbinian90/CompileMRI.jl
+          ref: 6de3261
+          path: cmri
+      - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
+        with:
+          version: '1.13'
+      - if: matrix.qsm
+        run: python3 tgv/.github/tmp/patch.py cmri || python tgv/.github/tmp/patch.py cmri
+      - name: Build
+        run: cd cmri && julia juliac/build.jl build/mritools > ../build.log 2>&1 || { grep -c "Verifier error" ../build.log; head -c 60000 ../build.log; exit 1; }
+      - name: Size
+        run: tail -2 build.log; du -sk cmri/build/mritools; ls -la cmri/build/mritools/bin | grep mritools
+      - name: clearswi --qsm, static and normal Julia
+        if: matrix.qsm
+        run: |
+          d=cmri/test/data/small
+          args=(-p $d/Phase.nii -m $d/Mag.nii -t "[4,8,12]" --qsm)
+          time JULIA_NUM_THREADS=3 cmri/build/mritools/bin/clearswi "${args[@]}" -o out/static --writesteps out/static/steps
+          time julia -t3 --project=cmri/juliac tgv/.github/tmp/ref.jl "${args[@]}" -o out/julia --writesteps out/julia/steps
+          for f in $(cd out/julia && find . -name '*.nii'); do cmp out/julia/$f out/static/$f && echo "same $f"; done

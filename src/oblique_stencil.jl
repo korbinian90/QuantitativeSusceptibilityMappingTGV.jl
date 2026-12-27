@@ -74,7 +74,10 @@ function least_squares!(A, b)
     n = length(A)
     R = zeros(n, n)
     x = zeros(n)
-    norms = [sqrt(dot(a, a)) for a in A]
+    norms = zeros(n)
+    for i in 1:n
+        norms[i] = sqrt(dot(A[i], A[i]))
+    end
     for i in 1:n
         R[i, i] = sqrt(dot(A[i], A[i]))
         # a small grid is symmetric, which makes columns linearly dependent

@@ -1,8 +1,8 @@
-# Update eta <- eta + sigma*mask*(-laplace(phi) + wave(chi) - laplace_phi0). 
-@kernel function update_eta_kernel!(eta, phi, chi, laplace_phi0, mask, sigma, laplace_kernel, dipole_kernel)
-    I = @index(Global, Cartesian)
-    R = @ndrange
+# Each update function computes one voxel I of a volume of size R. They run through
+# each_voxel!, on the CPU threads or as a KernelAbstractions kernel.
 
+# Update eta <- eta + sigma*mask*(-laplace(phi) + wave(chi) - laplace_phi0). 
+@inline function update_eta!(I, R, eta, phi, chi, laplace_phi0, mask, sigma, laplace_kernel, dipole_kernel)
     laplace = filter_local((I, R), phi, laplace_kernel)
     wave = wave_local((I, R), chi, dipole_kernel)
 
@@ -10,10 +10,7 @@
 end
 
 # Update p <- P_{||.||_\infty <= alpha}(p + sigma*(mask0*grad(phi_f) - mask*w). 
-@kernel function update_p_kernel!(p, chi, w, mask, mask0, sigma, alphainv, resinv)
-    I = @index(Global, Cartesian)
-    R = @ndrange
-
+@inline function update_p!(I, R, p, chi, w, mask, mask0, sigma, alphainv, resinv)
     dxp, dyp, dzp = grad_local((I, R), chi, resinv)
 
     @inbounds begin
@@ -24,7 +21,7 @@ end
         p[2, I] += sigmaw0 * dyp - sigmaw * w[2, I]
         p[3, I] += sigmaw0 * dzp - sigmaw * w[3, I]
 
-        pabs = norm((p[it, I] for it in 1:3)) * alphainv
+        pabs = norm((p[1, I], p[2, I], p[3, I])) * alphainv
         if pabs > 1
             p[1, I] /= pabs
             p[2, I] /= pabs
@@ -35,10 +32,7 @@ end
 @inline norm((x, y, z)) = sqrt(x * x + y * y + z * z)
 
 # Update q <- P_{||.||_\infty <= alpha}(q + sigma*weight*symgrad(u)).
-@kernel function update_q_kernel!(q, u, weight, sigma, alphainv, resinv)
-    I = @index(Global, Cartesian)
-    R = @ndrange
-
+@inline function update_q!(I, R, q, u, weight, sigma, alphainv, resinv)
     wxx, wxy, wxz, wyy, wyz, wzz = symgrad_local((I, R), u, resinv)
 
     @inbounds begin
@@ -51,7 +45,7 @@ end
         q[5, I] += sigmaw * wyz
         q[6, I] += sigmaw * wzz
 
-        qabs = qnorm(q[i, I] for i in 1:6) * alphainv
+        qabs = qnorm((q[1, I], q[2, I], q[3, I], q[4, I], q[5, I], q[6, I])) * alphainv
         if qabs > 1
             q[1, I] /= qabs
             q[2, I] /= qabs
@@ -65,19 +59,13 @@ end
 @inline qnorm((xx, xy, xz, yy, yz, zz)) = sqrt(xx * xx + yy * yy + zz * zz + 2 * (xy * xy + xz * xz + yz * yz))
 
 # Update phi_dest <- (phi + tau*laplace(mask0*eta))/(1+mask*tau). 
-@kernel function update_phi_kernel!(phi_dest::AbstractArray{T}, phi, eta, mask, mask0, tau, laplace_kernel) where {T}
-    I = @index(Global, Cartesian)
-    R = @ndrange
-
+@inline function update_phi!(I, R, phi_dest::AbstractArray{T}, phi, eta, mask, mask0, tau, laplace_kernel) where {T}
     laplace = filter_local((I, R), eta, laplace_kernel, mask0)
     @inbounds phi_dest[I] = (phi[I] + tau * laplace) / (one(T) + mask[I] * tau)
 end
 
 # Update chi_dest <- chi + tau*(div(p) - wave(mask*v)). 
-@kernel function update_chi_kernel!(chi_dest, chi, v, p, mask0, tau, resinv, dipole_kernel)
-    I = @index(Global, Cartesian)
-    R = @ndrange
-
+@inline function update_chi!(I, R, chi_dest, chi, v, p, mask0, tau, resinv, dipole_kernel)
     div = div_local((I, R), p, resinv, mask0)
     wave = wave_local((I, R), v, dipole_kernel, mask0)
 
@@ -85,10 +73,7 @@ end
 end
 
 # Update w_dest <- w + tau*(mask*p + div(mask0*q)). 
-@kernel function update_w_kernel!(w_dest, w, p, q, mask, mask0, tau, resinv)
-    I = @index(Global, Cartesian)
-    R = @ndrange
-
+@inline function update_w!(I, R, w_dest, w, p, q, mask, mask0, tau, resinv)
     @inbounds begin
         r1, r2, r3 = resinv[1], resinv[2], resinv[3]
         w_dest[1, I] = w[1, I]
@@ -105,8 +90,9 @@ end
     end
 end
 
-function extragradient_update!(u_, u)
-    u_ .= 2 .* u .- u_
+# Update u_ <- 2*u - u_
+@inline function update_extragradient!(I, R, u_, u)
+    @inbounds u_[I] = 2 * u[I] - u_[I]
 end
 
 @inline function stencil((I, (x, y, z)), A, mask)
@@ -136,7 +122,7 @@ end
     i, j, k = Tuple(I)
     wave = zero(T)
     if i > 1 && j > 1 && k > 1 && i < x && j < y && k < z
-        for di in -1:1, dj in -1:1, dk in -1:1
+        @inbounds for di in -1:1, dj in -1:1, dk in -1:1
             if isnothing(mask)
                 wave += A[i+di, j+dj, k+dk] * kernel[di+2, dj+2, dk+2]
             else
@@ -150,9 +136,9 @@ end
 @inline function filter_local(I, A, w, mask=nothing)
     A0, A1m, A1p, A2m, A2p, A3m, A3p = stencil(I, A, mask)
 
-    (-2A0 + A1m + A1p) * w[1] +
-    (-2A0 + A2m + A2p) * w[2] +
-    (-2A0 + A3m + A3p) * w[3]
+    @inbounds return (-2A0 + A1m + A1p) * w[1] +
+                     (-2A0 + A2m + A2p) * w[2] +
+                     (-2A0 + A3m + A3p) * w[3]
 end
 
 @inline function div_local((I, (x, y, z)), A::AbstractArray{T}, (r1, r2, r3), mask, (i1, i2, i3)=(1, 2, 3)) where {T}
@@ -170,11 +156,11 @@ end
     return div
 end
 
-function symgrad_local((I, (x, y, z)), A::AbstractArray{T}, (r1, r2, r3)) where {T}
+@inline function symgrad_local((I, (x, y, z)), A::AbstractArray{T}, (r1, r2, r3)) where {T}
     S = promote_type(T, typeof(r1)) # r is Float64 with dedimensionalize
     i, j, k = Tuple(I)
-    A1, A2, A3 = A[1, I], A[2, I], A[3, I]
     @inbounds begin
+        A1, A2, A3 = A[1, I], A[2, I], A[3, I]
         if (i < x)
             wxx = (A[1, i+1, j, k] - A1) * r1
             wxy = (A[2, i+1, j, k] - A2) * r1 / 2
@@ -207,9 +193,11 @@ end
 
 @inline function grad_local((I, (x, y, z)), A::AbstractArray{T}, resinv) where {T}
     i, j, k = Tuple(I)
-    A0 = A[i, j, k]
-    dx = (i < x) ? (A[i+1, j, k] - A0) * resinv[1] : zero(T)
-    dy = (j < y) ? (A[i, j+1, k] - A0) * resinv[2] : zero(T)
-    dz = (k < z) ? (A[i, j, k+1] - A0) * resinv[3] : zero(T)
+    @inbounds begin
+        A0 = A[i, j, k]
+        dx = (i < x) ? (A[i+1, j, k] - A0) * resinv[1] : zero(T)
+        dy = (j < y) ? (A[i, j+1, k] - A0) * resinv[2] : zero(T)
+        dz = (k < z) ? (A[i, j, k+1] - A0) * resinv[3] : zero(T)
+    end
     return dx, dy, dz
 end
